@@ -1,0 +1,7 @@
+.env 
+.python-version
+__pycache__/
+*.pyc
+whatsapp_data_profile/
+whatsapp/whatsapp_data_profile/
+whatsapp/__pycache__/
