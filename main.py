@@ -6,17 +6,42 @@ from whatsapp.send_message import send_whatsapp_message
 from open_site import open_site
 from tools import whatsapp_tool , web_site_tool
 #langchain and other imports
-from langchain_google_genai import GoogleGenerativeAI
-from langchain_core.prompts import ChatPromptTemplate
+
+from langchain_google_genai import GoogleGenerativeAI , ChatGoogleGenerativeAI
+from langchain.agents import create_agent
+from langchain_classic.agents import create_tool_calling_agent , AgentExecutor 
+from langchain_core.prompts import ChatPromptTemplate , MessagesPlaceholder
 from langchain_community.document_loaders import WebBaseLoader
 from langchain_core.output_parsers import JsonOutputParser
+from langchain_core.tools import tool
+from langchain_core.messages import HumanMessage , SystemMessage
 from pydantic import BaseModel , Field
 from typing import List
 import pandas as pd
 import json 
 
 
-def outreach_generation(business_details):
+class BusinessDetails(BaseModel):
+    business_name: str
+    business_industry: str = Field(default="Not mentioned")
+    website_url: str
+    services: List[str] = Field(default_factory=list)
+    target_customers: str = Field(default="Not mentioned")
+    email: str = Field(default="Not mentioned")
+    phone: str = Field(default="Not mentioned")
+    has_whatsapp: bool = False
+
+@tool(description="Generate a personalized WhatsApp outreach message for a business owner based on their business details." , args_schema=BusinessDetails)
+def outreach_generation(
+    business_name: str,
+    business_industry: str ,
+    website_url: str,
+    services: List[str] ,
+    target_customers: str, 
+    email: str  ,
+    phone: str ,
+    has_whatsapp: bool
+):
 
     # Define industry-specific tones and languages for a robust and industry specific outreach message generation.
     INDUSTRY_TONES = {
@@ -41,7 +66,7 @@ def outreach_generation(business_details):
         "cta": "systemization"
     }
 }
-    industry = business_details.business_industry.lower()
+    industry = business_industry
     Industry_Tone_config = INDUSTRY_TONES.get(industry, {})
     industry_tone_style = Industry_Tone_config.get("tone", "professional")
     industry_language = Industry_Tone_config.get("language", "efficiency, responsiveness")
@@ -89,18 +114,34 @@ Write the WhatsApp outreach message.
         temperature = 0.3
     )
 
-    json_parser = JsonOutputParser()
+
 
     chain = prompt | llm 
-
-    result = chain.invoke({"business_data": business_details,
+    result = ""
+    for chunk in chain.invoke({"business_data": {
+                                 "business_name": business_name,
+                                 "business_industry": business_industry,
+                                 "website_url": website_url,
+                                 "services": services,
+                                 "target_customers": target_customers,
+                                 "email": email,
+                                 "phone": phone,
+                                 "has_whatsapp": has_whatsapp
+    },
                            "industry_tone": Industry_Tone_config,
                            "industry_tone_style": industry_tone_style,
                            "industry_language": industry_language,
-                           "industry_cta": industry_cta})
+                           "industry_cta": industry_cta}):
+        
+        
+        result += chunk
+        print(chunk , end="", flush=True)
+       
+       
+        
     return result
 
-
+@tool(description="Extract structured business intelligence from a given website URL.")
 def web_intel(link: str):
     class WebIntel(BaseModel):
         business_name: str
@@ -111,8 +152,8 @@ def web_intel(link: str):
         gaps_or_weaknesses: List[str]
         customer_service_emphasis: str
         industry_specific_needs: List[str]
-        email: str = Field(default="none")
-        phone: str = Field(default="none")
+        email: str 
+        phone: str
         has_whatsapp: bool
         confidence_score: float
 
@@ -160,14 +201,16 @@ def web_intel(link: str):
     ])
 
     llm = GoogleGenerativeAI(
-        model = "gemini-2.5-flash",
+        #model = "gemini-2.5-flash",
+        model = "gemini-3-pro-preview",
         temperature = 0.2
 
     )
 
-    
+    print("\n🔍 STEP 1: Analyzing website...")
     chain = prompt | llm | json_parser
 
+    
     result = chain.invoke({"content": web_content[0].page_content})
     #print(result)
     validated_result = WebIntel.model_validate(result)
@@ -176,10 +219,13 @@ def web_intel(link: str):
     #returning the pydantic validated structured result
     return validated_result
 
-    
+@tool(description="Send outreach message via WhatsApp to the given phone number scraped from the target business site using this tool")
 def send_outreach_message_via_whatsapp(phone_number: str, message: str):
     """Send outreach message via WhatsApp to the given phone number scraped from the target business site using this tool"""
     try:
+        print("="*60)
+        print(f"sending the outreach message to {phone_number}")
+        print("="*60)
         result = whatsapp_tool.invoke({
             "phone_number": phone_number,
             "message": message
@@ -189,43 +235,75 @@ def send_outreach_message_via_whatsapp(phone_number: str, message: str):
         return f"An error occurred while sending the WhatsApp message: {str(e)}"
 
 
+def agent_main():
+    """
+    Creates an AI agent that can automatically analyze websites and send outreach messages
+    """
+    #create a prompt that guides the agent's behavior
+    agent_prompt = ChatPromptTemplate.from_messages([
+    (
+                "system",
+                """
+        You are an autonomous B2B outreach agent.
+
+        Your mission:
+        1. Analyze a business website
+        2. Extract structured business intelligence
+        3. Generate a personalized WhatsApp outreach message
+        4. Send the message if a valid phone number exists
+
+        Rules:
+        - Always analyze the website first
+        - Use ONLY the available tools
+        - Do NOT invent data
+        - If no phone number exists, stop and explain why
+        - Be precise and deterministic
+        - Never expose internal reasoning
+        """
+    ),
+    ("human", "{input}"),
+    MessagesPlaceholder(variable_name="agent_scratchpad"),
+])
+
+    llm = ChatGoogleGenerativeAI(
+        model = "gemini-3-pro-preview",
+        temperature = 0.2
+    )
+
+    #define the tools the agent can use
+    tools = [web_intel, outreach_generation, send_outreach_message_via_whatsapp]
+
+    agent = create_tool_calling_agent(
+        llm=llm,
+        tools=tools,
+        prompt=agent_prompt,
+        
+    )
+
+    #wrap in the agent executor
+    agent_executor = AgentExecutor(
+        agent=agent,
+        tools=tools,
+        verbose=True,
+        handle_parsing_errors=True
+    )
+    
+
+    return agent_executor
+    
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         print("Usage: python main.py <website_url>")
         sys.exit(1)
-
+        
     website_url = sys.argv[1]
-    try:
-        print("\n🔍 STEP 1: Analyzing website...")
+    agent = agent_main()
 
-        #open the site using playwright
-        web_site_tool.invoke({"url": website_url})
-        business_details_result = web_intel(website_url)
-        print("✍️  STEP 2: Generating personalized outreach message...")
-        outreach_message = outreach_generation(business_details_result)
-        print("\n" + "="*60)
-        print("GENERATED OUTREACH MESSAGE")
-        print("="*60)
-        print(outreach_message)
-        print("="*60 + "\n")
-        #initializing whatsapp
-        print("initializing whatsapp...")
-        #send the message 
-        if business_details_result.phone == "Not mentioned":
-            raise Exception("No valid WhatsApp number found for the target business.")
-        else:
-            print(f"Sending WhatsApp message to {business_details_result.phone}...")
-            send_result = send_outreach_message_via_whatsapp(
-                phone_number=business_details_result.phone,
-                message=outreach_message)
-        print("\n" + "="*60)
-        print("SENDING RESULT")
-        print("="*60)
-        print(send_result)
-        print("="*60)
-    except Exception as e:
-        print(f"\n❌ ERROR: {str(e)}")
-        import traceback
-        traceback.print_exc()
-    finally:
-        print("Process is completed.")
+    result = agent.invoke({"input": f"Analyze the website {website_url} and send a personalized WhatsApp outreach message to the business owner."})
+    print("\n" + "="*60)
+    print("FINAL AGENT OUTPUT")
+    print("="*60)
+    print(result)
+    print("="*60 + "\n")
