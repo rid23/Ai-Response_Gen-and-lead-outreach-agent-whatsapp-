@@ -44,8 +44,8 @@ The AI Business Outreach Agent is an intelligent automation tool that analyzes b
 
 1. **Clone the repository**
    ```bash
-   git clone <repository-url>
-   cd langchain_basics
+   git clone https://github.com/rid23/Ai-Response_Gen-and-lead-outreach-agent-whatsapp-.git
+   cd Ai-Response_Gen-and-lead-outreach-agent-whatsapp-
    ```
 
 2. **Install dependencies using UV**
@@ -194,9 +194,7 @@ The agent follows these rules:
 
 This is an experimental project designed for learning and demonstration purposes. Contributions and feedback are welcome to improve reliability and expand functionality.
 
-## 📄 License
 
-[Add your license information here]
 
 ---
 
